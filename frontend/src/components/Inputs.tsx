@@ -1,7 +1,9 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
+import * as XLSX from 'xlsx';
+import { saveAs } from 'file-saver';
 import { getECLRates, updateECLRates, calculateECL, getFXRates, updateFXRates } from '../api';
 import type { ECLRate, FXRate } from '../types';
-import { Save, RefreshCw, Calculator } from 'lucide-react';
+import { Save, RefreshCw, Calculator, Download, Upload } from 'lucide-react';
 
 const BUCKETS = [
   'Current', '1-30', '31-60', '61-90', '91-120', '121-150', '151-180',
@@ -27,6 +29,7 @@ export default function Inputs() {
   const [message, setMessage] = useState('');
   const [reportingDate, setReportingDate] = useState('2026-03-25');
   const [reportingCurrency, setReportingCurrency] = useState('USD');
+  const fxFileInputRef = useRef<HTMLInputElement>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -128,6 +131,68 @@ export default function Inputs() {
 
   const removeFxRow = (index: number) => {
     setFxRates((prev) => prev.filter((_, i) => i !== index));
+  };
+
+  const handleExportFx = () => {
+    setMessage('');
+    try {
+      const data = fxRates.map((fx) => ({
+        Currency: fx.currency,
+        Rate: fx.rate,
+        AsOfDate: fx.asOfDate || reportingDate,
+      }));
+      const ws = XLSX.utils.json_to_sheet(data);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'FX Rates');
+      const buf = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+      const blob = new Blob([buf], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+      saveAs(blob, `FX_Rates_${new Date().toISOString().slice(0, 10)}.xlsx`);
+      setMessage('FX rates exported successfully.');
+    } catch {
+      setMessage('Failed to export FX rates.');
+    }
+  };
+
+  const handleImportFxClick = () => {
+    fxFileInputRef.current?.click();
+  };
+
+  const handleImportFxFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setMessage('');
+    try {
+      const buf = await file.arrayBuffer();
+      const wb = XLSX.read(buf, { type: 'array' });
+      const ws = wb.Sheets[wb.SheetNames[0]];
+      const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(ws, { defval: '' });
+      const imported: FXRate[] = rows
+        .map((r) => {
+          const currency = String(
+            r.Currency ?? r.currency ?? r.CURRENCY ?? ''
+          ).trim().toUpperCase();
+          const rate = parseFloat(String(r.Rate ?? r.rate ?? r.RATE ?? '0'));
+          const asOfDate = r.AsOfDate ?? r.asOfDate ?? r.AsOfDATE ?? r['As Of Date'];
+          return {
+            currency,
+            rate: isNaN(rate) ? 0 : rate,
+            asOfDate: asOfDate ? String(asOfDate) : reportingDate,
+          };
+        })
+        .filter((fx) => fx.currency.length > 0);
+      if (imported.length === 0) {
+        setMessage('No valid FX rates found in file. Expected columns: Currency, Rate.');
+      } else {
+        setFxRates(imported);
+        setMessage(`Imported ${imported.length} FX rate(s). Click "Save FX Rates" to persist.`);
+      }
+    } catch {
+      setMessage('Failed to import FX rates. Please check the file format.');
+    } finally {
+      if (fxFileInputRef.current) fxFileInputRef.current.value = '';
+    }
   };
 
   if (loading) {
@@ -266,6 +331,28 @@ export default function Inputs() {
         <div className="flex items-center justify-between mb-4">
           <h2 className="text-lg font-bold text-[#002060]">FX Rates</h2>
           <div className="flex gap-3">
+            <input
+              ref={fxFileInputRef}
+              type="file"
+              accept=".xlsx,.xls"
+              onChange={handleImportFxFile}
+              className="hidden"
+            />
+            <button
+              onClick={handleImportFxClick}
+              className="flex items-center gap-2 px-3 py-1.5 text-sm border border-[#002060] text-[#002060] rounded-lg hover:bg-[#D6E4F0] transition-colors"
+            >
+              <Upload size={14} />
+              Import
+            </button>
+            <button
+              onClick={handleExportFx}
+              disabled={fxRates.length === 0}
+              className="flex items-center gap-2 px-3 py-1.5 text-sm border border-[#002060] text-[#002060] rounded-lg hover:bg-[#D6E4F0] transition-colors disabled:opacity-50"
+            >
+              <Download size={14} />
+              Export
+            </button>
             <button
               onClick={addFxRow}
               className="px-3 py-1.5 text-sm border border-[#002060] text-[#002060] rounded-lg hover:bg-[#D6E4F0] transition-colors"
